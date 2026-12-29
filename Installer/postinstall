@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+uid=$(stat -f %u /dev/console)
+launchctl bootout system/local.bootswitch.helper 2>/dev/null || true
+launchctl bootstrap system /Library/LaunchDaemons/local.bootswitch.helper.plist
+if [ "$uid" -ge 501 ]; then
+    launchctl bootout gui/$uid/local.bootswitch.tray 2>/dev/null || true
+    launchctl bootstrap gui/$uid /Library/LaunchAgents/local.bootswitch.tray.plist
+fi

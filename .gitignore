@@ -1,0 +1,12 @@
+build/
+bin/
+obj/
+.DS_Store
+Release/
+*.bin
+*.reg
+*.pfx
+*.key
+*.p12
+*.mobileprovision
+.env*
