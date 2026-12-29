@@ -87,6 +87,9 @@ static class Program
         key.SetValue("DisplayName","双系统切换 BootSwitch");
         key.SetValue("UninstallString",$"\"{Exe}\" --uninstall");
         Sc("create",Name,"binPath=",$"\"{Exe}\" --service","start=","auto");
+        if(MessageBox.Show("同时启用蓝牙自动同步？首次自动信任 macOS 公钥。会在 NVRAM 和系统 EFI 分区发布 Windows 公钥。可稍后在托盘开启。",Name,
+            MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+            BluetoothSync.Enable(false);
         Sc("start",Name);
         using var run=Registry.LocalMachine.CreateSubKey(RunKey);
         run.SetValue(Name,$"\"{Exe}\"");
@@ -130,7 +133,7 @@ static class Program
         if(server.SessionId!=0) throw new IOException("服务身份不符。");
         await pipe.WriteAsync(new byte[]{checked((byte)Array.IndexOf(Verbs,action))});
         using var reader=new StreamReader(pipe);
-        using var timeout=new CancellationTokenSource(10000);
+        using var timeout=new CancellationTokenSource(action.StartsWith("bt") ? 45000 : 10000);
         var result=await reader.ReadLineAsync(timeout.Token) ?? throw new IOException("服务未响应，请检查启动状态。");
         if(result.StartsWith('!')) throw new IOException(result[1..]);
         return result;
@@ -188,9 +191,9 @@ sealed class Tray : Form
         var bt=new ToolStripMenuItem("蓝牙配对同步");
         bt.DropDownItems.Add("查看同步状态…",null,async (_,_)=>await Bluetooth("btStatus"));
         bt.DropDownItems.Add("立即重试…",null,async (_,_)=>await Bluetooth("btRetry"));
-        bt.DropDownItems.Add("设置同步码或停用…",null,async (_,_)=>await Bluetooth("configure"));
+        bt.DropDownItems.Add("启用、设置或停用…",null,async (_,_)=>await Bluetooth("configure"));
         menu.Items.Add(bt);
-        menu.Items.Add("关于双系统切换",null,(_,_)=>Notice("BootSwitch 1.5.0\n支持 UEFI 和 OpenCore 启动项。\n右键始终打开菜单。"));
+        menu.Items.Add("关于双系统切换",null,(_,_)=>Notice("BootSwitch 1.6.0\n支持 UEFI 和 OpenCore 启动项。\n右键始终打开菜单。"));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出托盘",null,(_,_)=>Application.Exit());
         menu.Opening+=(_,e)=>e.Cancel=busy;

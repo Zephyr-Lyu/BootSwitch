@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import CryptoKit
 
 final class App: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
@@ -57,7 +58,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
     @objc func quit() { if !busy { NSApp.terminate(nil) } }
     @objc func about() {
-        _ = alert("BootSwitch 1.5.0","支持 UEFI 和 OpenCore 启动项。\n只设置下次启动，保留默认顺序。\n右键始终打开菜单。")
+        _ = alert("BootSwitch 1.6.0","支持 UEFI 和 OpenCore 启动项。\n只设置下次启动，保留默认顺序。\n右键始终打开菜单。")
     }
     @objc func status() {
         guard !busy else { return }
@@ -113,7 +114,7 @@ final class App: NSObject, NSApplicationDelegate {
         let title = powerOff ? "关机，下次启动 Windows？" : "重启到 Windows？"
         let note = powerOff ? "请先保存工作。完全关机后需手动按电源键开机。\n\n关机可让部分设备重新初始化，无法保证所有设备断电。默认启动顺序保持不变。" : "请先保存工作。本次切换不会更改默认系统。"
         guard alert(title,detail+note,[powerOff ? "确认关机" : "确认重启","取消"]) else { busy = false; return }
-        if defaults.bool(forKey:"btEnabled") {
+        if defaults.bool(forKey:"btEnabled4") {
             syncBluetooth(force:false) { _ in self.prepare(powerOff) }
         } else { prepare(powerOff) }
     }
@@ -121,45 +122,53 @@ final class App: NSObject, NSApplicationDelegate {
         guard !busy else { return }
         busy = true
         let a = NSAlert()
-        a.messageText = defaults.bool(forKey:"btEnabled") ? "蓝牙自动同步已开启" : "开启蓝牙自动同步？"
-        a.informativeText = "先在 Windows 配对，再在 macOS 配对。将系统钥匙串中的经典蓝牙和 BLE 配对记录加密写入 NVRAM，Windows 仅更新已有设备。首次及配对变更时可能需要授权。"
-        a.addButton(withTitle:"立即同步并查看同步码")
+        a.messageText = defaults.bool(forKey:"btEnabled4") ? "蓝牙自动同步已开启" : "开启蓝牙自动同步？"
+        a.informativeText = "请先在 Windows 启用同步并配对，再在本机配对。首次自动信任 Windows 公钥。所有可识别的蓝牙配对记录均加密发送，优先使用 NVRAM，失败时临时访问 Windows EFI 分区。"
+        a.addButton(withTitle:"立即同步")
         a.addButton(withTitle:"取消")
-        a.addButton(withTitle:"停用并清除同步码")
+        a.addButton(withTitle:"停用并清除绑定")
         let choice = a.runModal()
         if choice == .alertThirdButtonReturn {
-            for key in ["btEnabled","btPacket","btStamp","btSummary"] { defaults.removeObject(forKey:key) }
-            call("btClear") { _ in
-                let status = SecItemDelete(Bluetooth.codeQuery as CFDictionary)
-                if status != errSecSuccess && status != errSecItemNotFound {
-                    _ = self.alert("自动同步已停用","无法删除登录钥匙串中的同步码。")
-                }
-                self.busy = false
-            }
+            for key in ["btEnabled4","btEnabled","btPacket","btStamp","btSummary","btSent","btEspOnly"] { defaults.removeObject(forKey:key) }
+            do { try Bluetooth.clearKeys() }
+            catch { _ = alert("蓝牙自动同步已停用",error.localizedDescription) }
+            call("btClear") { _ in self.busy = false }
             return
         }
         guard choice == .alertFirstButtonReturn else { busy = false; return }
-        syncBluetooth(force:true) { count in
-            do {
-                let code = try Bluetooth.code().map { String(format:"%02X",$0) }.joined()
-                _ = self.alert("已开启自动同步","\(count)\n首次请在 Windows 托盘的蓝牙配对同步中输入此码。请妥善保管，勿分享。\n\n"+code)
-            } catch { _ = self.alert("无法显示同步码",error.localizedDescription) }
+        syncBluetooth(force:true) { summary in
+            _ = self.alert("已开启自动同步",summary+"\nWindows 启动后会自动接收，无需输入同步码。")
             self.busy = false
         }
     }
     func syncBluetooth(force:Bool, done:@escaping(String)->Void) {
-        do {
-            let snapshot = try Bluetooth.snapshot(force:force)
-            call("bt:"+snapshot.packet.base64EncodedString()) { _ in
-                self.defaults.set(snapshot.packet,forKey:"btPacket")
-                self.defaults.set(snapshot.stamp,forKey:"btStamp")
-                self.defaults.set(true,forKey:"btEnabled")
-                self.defaults.set(snapshot.summary,forKey:"btSummary")
-                done(snapshot.summary)
+        call("btPeer") { response in
+            do {
+                let parts = response.components(separatedBy:"|")
+                guard parts.count == 3, let peer = Data(base64Encoded:parts[1]), peer.count == 65 else {
+                    throw Problem("Windows 公钥不可用。")
+                }
+                let snapshot = try Bluetooth.snapshot(force:force,peer:peer)
+                let previous = self.defaults.data(forKey:"btPacket")
+                // Local readback does not prove that the other OS can see the variable.
+                let last = self.defaults.double(forKey:"btSent")
+                let rebooted = last > 0 && last < Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime - 5
+                let unconfirmed = rebooted && previous.map { Data(SHA256.hash(data:$0)).base64EncodedString() != parts[2] } == true
+                let preferBackup = unconfirmed || self.defaults.bool(forKey:"btEspOnly")
+                let op = parts[0] == "esp" || preferBackup ? "btEsp:" : "bt:"
+                self.call(op+parts[1]+":"+snapshot.packet.base64EncodedString()) { route in
+                    self.defaults.set(preferBackup && route == "ESP",forKey:"btEspOnly")
+                    self.defaults.set(snapshot.packet,forKey:"btPacket")
+                    self.defaults.set(snapshot.stamp,forKey:"btStamp")
+                    self.defaults.set(true,forKey:"btEnabled4")
+                    self.defaults.set(snapshot.summary,forKey:"btSummary")
+                    self.defaults.set(Date().timeIntervalSince1970,forKey:"btSent")
+                    done(snapshot.summary+"\n传输方式 · "+route)
+                }
+            } catch {
+                _ = self.alert("蓝牙同步未完成",error.localizedDescription+"\n可在蓝牙配对同步菜单停用后再切换。")
+                self.busy = false
             }
-        } catch {
-            _ = alert("蓝牙同步未完成",error.localizedDescription+"\n可在蓝牙配对同步菜单停用后再切换。")
-            busy = false
         }
     }
     func prepare(_ powerOff:Bool) {

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 @main struct Tests {
     static func main() throws {
@@ -119,8 +120,43 @@ import Foundation
         precondition((try? fixture(["Long-term Key":Data(count:16)],publicName)) == nil)
         records.append(sc)
         records.append(random)
-        let packet = try Bluetooth.seal(records,controller:Data([2,0,0,0,0,1]),key:Data(1...16),version:1234567)
+        let packet = try Bluetooth.seal(records,controller:Data([2,0,0,0,0,1]),key:SymmetricKey(data:Data(1...32)),version:1234567)
         try packet.write(to:URL(fileURLWithPath:"build/mock-bt.bin"))
-        print("Swift 模拟测试通过")
+        let peer = try Data(contentsOf:URL(fileURLWithPath:"build/test-windows.pub"))
+        let local = P256.KeyAgreement.PrivateKey()
+        let key4 = try Bluetooth.exchange(local,peer:peer)
+        precondition((try? Bluetooth.exchange(local,peer:Data(count:65))) == nil)
+        for version:UInt64 in [71,72] {
+            let sealed = try Bluetooth.seal(records,controller:Data([2,0,0,0,0,1]),key:key4,version:version)
+            let envelope = local.publicKey.x963Representation + sealed
+            try envelope.write(to:URL(fileURLWithPath:"build/test-delivery-\(version).bin"))
+        }
+        var routes = [String]()
+        let first = try Transport.send(preferESP:false,nv:{routes.append("nv")},esp:{routes.append("esp")})
+        precondition(first=="NVRAM" && routes==["nv"])
+        let fallback = try Transport.send(preferESP:false,nv:{throw Problem("fail")},esp:{routes.append("esp")})
+        precondition(fallback=="ESP" && routes==["nv","esp"])
+        let forced = try Transport.send(preferESP:true,nv:{fatalError()},esp:{})
+        precondition(forced=="ESP")
+        let dir = URL(fileURLWithPath:"build/mock-esp")
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        try peer.write(to:dir.appendingPathComponent("windows.pub"))
+        let marker = try ESP.marker(dir)
+        precondition(marker==peer)
+        let target = dir.appendingPathComponent("pairing.bin")
+        try ESP.store(packet,to:peer,in:dir)
+        let original = try Data(contentsOf:target)
+        precondition(original == packet)
+        do {
+            try ESP.store(nil,to:local.publicKey.x963Representation,in:dir)
+            fatalError("unexpected marker accepted")
+        } catch {}
+        let saved = try Data(contentsOf:target)
+        precondition(saved == original)
+        try ESP.store(nil,to:peer,in:dir)
+        precondition(!FileManager.default.fileExists(atPath:target.path))
+        let latest = try Data(contentsOf:URL(fileURLWithPath:"build/test-delivery-72.bin"))
+        try ESP.store(latest,to:peer,in:dir)
+        print("Swift 和模拟 ESP 读写测试通过")
     }
 }

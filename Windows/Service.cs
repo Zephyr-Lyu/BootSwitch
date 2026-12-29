@@ -49,6 +49,13 @@ static class Native
         if(error==203) return null; // ERROR_ENVVAR_NOT_FOUND
         throw new Win32Exception(error);
     }
+    public static void WriteBluetooth(string name,string guid,byte[]? value)
+    {
+        if(name is not ("BootSwitchWin4" or "BootSwitchAck4") ||
+           guid!="{7C436110-AB2A-4BBB-A880-FE41995C9F82}" ||
+           (value!=null && value.Length!=(name=="BootSwitchWin4"?65:32))) throw new InvalidDataException();
+        if(!SetFirmwareEnvironmentVariable(name,guid,value,(uint)(value?.Length??0))) throw new Win32Exception();
+    }
     public static void Write(byte[]? id)
     {
         if(!SetFirmwareEnvironmentVariable("BootNext",Guid,id,(uint)(id?.Length??0))) throw new Win32Exception();
@@ -83,8 +90,8 @@ sealed class BootService : ServiceBase
                 if(b[0]>=Program.Verbs.Length || client.HasExited) continue;
                 string reply;
                 try {
-                    Native.Enable("SeSystemEnvironmentPrivilege");
                     var verb=Program.Verbs[b[0]];
+                    if(!verb.StartsWith("bt")) Native.Enable("SeSystemEnvironmentPrivilege");
                     reply=verb switch {
                         "btStatus"=>BluetoothSync.Sync(false),
                         "btRetry"=>BluetoothSync.Sync(true),

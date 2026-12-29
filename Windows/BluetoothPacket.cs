@@ -54,11 +54,11 @@ record BluetoothPacket(long Version,string Controller, Dictionary<string,byte[]>
 {
     public static BluetoothPacket Open(byte[] packet,byte[] secret)
     {
-        if(packet.Length is <65 or >1024 || secret.Length!=16) throw new InvalidDataException();
+        if(packet.Length is <65 or >1024 || secret.Length!=32) throw new InvalidDataException();
         using var aes=new AesGcm(secret,16);
         var data=new byte[packet.Length-28];
         aes.Decrypt(packet.AsSpan(0,12),packet.AsSpan(12,data.Length),packet.AsSpan(packet.Length-16),
-            data,"BootSwitch/3"u8);
+            data,"BootSwitch/4"u8);
         var devices=new Dictionary<string,byte[]>();
         var ble=new List<LowEnergy>();
         var controller=Convert.ToHexStringLower(data.AsSpan(8,6));

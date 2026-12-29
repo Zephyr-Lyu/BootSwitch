@@ -3,27 +3,40 @@ import Security
 import CryptoKit
 
 enum Bluetooth {
-    static let aad = Data("BootSwitch/3".utf8)
-    static let codeQuery: [CFString:Any] = [
-        kSecClass:kSecClassGenericPassword, kSecAttrService:"local.bootswitch.bluetooth",
-        kSecAttrAccount:"BootSwitch-v3"
-    ]
-    static func code() throws -> Data {
-        var query = codeQuery
-        query[kSecReturnData] = true
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary,&item)
+    static let aad = Data("BootSwitch/4".utf8)
+    static func query(_ account:String) -> [CFString:Any] {
+        [kSecClass:kSecClassGenericPassword,kSecAttrService:"local.bootswitch.bluetooth",kSecAttrAccount:account]
+    }
+    static func clearKeys() throws {
+        for account in ["BootSwitch-v4","BootSwitch-v3"] {
+            let status = SecItemDelete(query(account) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Problem("未能清除钥匙串记录。") }
+        }
+    }
+    static func identity(_ peer:Data) throws -> P256.KeyAgreement.PrivateKey {
+        _ = try P256.KeyAgreement.PublicKey(x963Representation:peer)
+        var search = query("BootSwitch-v4")
+        search[kSecReturnData] = true
+        var item:CFTypeRef?
+        let status = SecItemCopyMatching(search as CFDictionary,&item)
         if status == errSecItemNotFound {
-            let key = SymmetricKey(size:.bits128).withUnsafeBytes { Data($0) }
-            query = codeQuery
-            query[kSecValueData] = key
-            guard SecItemAdd(query as CFDictionary,nil) == errSecSuccess else { throw Problem("无法保存同步码到登录钥匙串。") }
+            let key = P256.KeyAgreement.PrivateKey()
+            var add = query("BootSwitch-v4")
+            add[kSecValueData] = peer + key.rawRepresentation
+            guard SecItemAdd(add as CFDictionary,nil) == errSecSuccess else { throw Problem("无法保存本机密钥。") }
+            SecItemDelete(query("BootSwitch-v3") as CFDictionary)
             return key
         }
-        guard status == errSecSuccess, let key = item as? Data, key.count == 16 else { throw Problem("无法读取登录钥匙串中的同步码。") }
-        return key
+        guard status == errSecSuccess, let stored = item as? Data, stored.count == 97 else { throw Problem("无法读取本机密钥。") }
+        guard stored.prefix(65) == peer else { throw Problem("Windows 公钥已变化。请确认系统身份后再重置绑定。") }
+        return try P256.KeyAgreement.PrivateKey(rawRepresentation:stored.suffix(32))
     }
-
+    static func exchange(_ local:P256.KeyAgreement.PrivateKey, peer:Data) throws -> SymmetricKey {
+        let remote = try P256.KeyAgreement.PublicKey(x963Representation:peer)
+        let shared = try local.sharedSecretFromKeyAgreement(with:remote)
+        return shared.hkdfDerivedSymmetricKey(using:SHA256.self,salt:aad,
+            sharedInfo:peer + local.publicKey.x963Representation,outputByteCount:32)
+    }
     static func bytes(_ text:String, count:Int, separator:Character) throws -> Data {
         let parts = text.split(separator:separator,omittingEmptySubsequences:false)
         let data = Data(parts.compactMap { UInt8($0,radix:16) })
@@ -64,11 +77,11 @@ enum Bluetooth {
         return record
     }
 
-    static func seal(_ records:Data, controller:Data, key:Data, version:UInt64) throws -> Data {
+    static func seal(_ records:Data, controller:Data, key:SymmetricKey, version:UInt64) throws -> Data {
         var message = withUnsafeBytes(of:version.bigEndian) { Data($0) }
         message.append(controller)
         message.append(records)
-        return try AES.GCM.seal(message,using:SymmetricKey(data:key),authenticating:aad).combined!
+        return try AES.GCM.seal(message,using:key,authenticating:aad).combined!
     }
     static func checkController() throws -> String {
         let p = Process(), pipe = Pipe()
@@ -86,7 +99,7 @@ enum Bluetooth {
     }
 
     // Query metadata first. Unchanged pairings require no password access.
-    static func snapshot(force:Bool) throws -> (packet:Data,stamp:String,summary:String) {
+    static func snapshot(force:Bool,peer:Data) throws -> (packet:Data,stamp:String,summary:String) {
         let controller = try checkController()
         let radio = try bytes(controller,count:6,separator:":")
         var chain:SecKeychain?
@@ -107,7 +120,10 @@ enum Bluetooth {
             }
         }
         devices.sort { ($0.service,$0.name) < ($1.service,$1.name) }
-        let metadata = "v3"+controller+devices.map { $0.service+$0.name+String($0.date.timeIntervalSince1970) }.joined()
+        let local = try identity(peer)
+        let sender = local.publicKey.x963Representation
+        let binding = (peer+sender).base64EncodedString()
+        let metadata = binding+controller+devices.map { $0.service+$0.name+String($0.date.timeIntervalSince1970) }.joined()
         let stamp = Data(SHA256.hash(data:Data(metadata.utf8))).base64EncodedString()
         let prefs = UserDefaults.standard
         if !force, stamp == prefs.string(forKey:"btStamp"), let packet = prefs.data(forKey:"btPacket"),
@@ -143,7 +159,7 @@ enum Bluetooth {
         }
         guard !records.isEmpty else { throw Problem("未找到可同步的经典蓝牙或 BLE 配对记录。") }
         guard seen.count <= 24, records.count <= 982 else { throw Problem("蓝牙同步包超出容量，请检查过期配对记录。") }
-        let packet = try seal(records,controller:radio,key:code(),version:UInt64(Date().timeIntervalSince1970*1000))
+        let packet = try sender + seal(records,controller:radio,key:exchange(local,peer:peer),version:UInt64(Date().timeIntervalSince1970*1000))
         return (packet,stamp,"经典蓝牙 \(classic) 条，BLE \(ble) 条，跳过 \(skipped) 条")
     }
 }

@@ -1,3 +1,10 @@
+using System.Security.Cryptography;
+if(args is ["--exchange"]) {
+    using var fresh=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+    File.WriteAllBytes("build/test-windows.pub",Delivery.Public(fresh));
+    File.WriteAllBytes("build/test-windows.private",fresh.ExportPkcs8PrivateKey());
+    return;
+}
 var mac=File.ReadAllBytes("build/mock-mac.bin");
 var win=File.ReadAllBytes("build/mock-win.bin");
 Dictionary<string,byte[]?> env=new(){
@@ -49,7 +56,7 @@ env["Boot1234"]=mac;
 Blocked(s);
 Check(writes==4);
 var bytes=File.ReadAllBytes("build/mock-bt.bin");
-var secret=Enumerable.Range(1,16).Select(i=>(byte)i).ToArray();
+var secret=Enumerable.Range(1,32).Select(i=>(byte)i).ToArray();
 var packet=BluetoothPacket.Open(bytes,secret);
 Check(packet.Version==1234567 && packet.Devices.Count==2);
 void Reject(Action action) {
@@ -57,7 +64,7 @@ void Reject(Action action) {
     catch(Exception e) when(e is IOException or InvalidDataException or System.Security.Cryptography.CryptographicException) { return; }
     throw new Exception("expected rejection");
 }
-Reject(()=>BluetoothPacket.Open(bytes,new byte[16]));
+Reject(()=>BluetoothPacket.Open(bytes,new byte[32]));
 for(int i=0;i<bytes.Length;i++) {
     Reject(()=>BluetoothPacket.Open(bytes[..i],secret));
     bytes[i]^=1;
@@ -89,7 +96,7 @@ var legacy=packet.Ble[1];
 Check(sc.Type==0 && sc.Address=="0123456789ab" && sc.ERand==0 && sc.Ediv==0);
 Check(legacy.Type==1 && legacy.Address=="c0123456789a" && legacy.Ediv==0x80b4);
 Check(legacy.ERand==unchecked((long)0xff07060504030201UL));
-Check(legacy.Irk.SequenceEqual(secret.Reverse()) && legacy.Ltk.SequenceEqual(db[sc.Address]));
+Check(legacy.Irk.SequenceEqual(secret.Take(16).Reverse()) && legacy.Ltk.SequenceEqual(db[sc.Address]));
 var fields=new Dictionary<string,object> {
     ["Address"]=0xc0123456789aL, ["AddressType"]=1, ["LTK"]=new byte[16], ["KeyLength"]=16
 };
@@ -139,3 +146,24 @@ Reject(()=>new MigrationSteps().Run(steps=>{
 }));
 Check(order.SequenceEqual(new[]{1,2,3,4}));
 Console.WriteLine("Controller binding, identity match and rollback OK");
+
+using var receiver=ECDiffieHellman.Create();
+receiver.ImportPkcs8PrivateKey(File.ReadAllBytes("build/test-windows.private"),out _);
+File.Delete("build/test-windows.private");
+var one=File.ReadAllBytes("build/test-delivery-71.bin");
+var two=File.ReadAllBytes("build/mock-esp/pairing.bin");
+var first=Delivery.Receive(receiver,null,0,()=>one,()=>throw new Exception("unexpected ESP access"))!;
+Check(first.Route=="NVRAM" && first.Packet.Version==71 && first.Packet.Ble.Count==2);
+Check(first.Receipt.SequenceEqual(SHA256.HashData(one)));
+var second=Delivery.Receive(receiver,first.Sender,71,()=>one,()=>two)!;
+Check(second.Route=="ESP" && second.Packet.Version==72);
+Check(Delivery.Receive(receiver,first.Sender,71,()=>throw new IOException(),()=>two)!.Route=="ESP");
+Check(Delivery.Receive(receiver,first.Sender,71,()=>null,()=>two)!.Route=="ESP");
+Reject(()=>Delivery.Receive(receiver,first.Sender,72,()=>one,()=>null));
+try { Delivery.Open(two,receiver,new byte[65],"test"); throw new Exception("unexpected trust"); }
+catch(PeerChanged) {}
+two[^1]^=1;
+Reject(()=>Delivery.Open(two,receiver,first.Sender,"test"));
+using var other=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+Reject(()=>Delivery.Open(one,other,null,"test"));
+Console.WriteLine("P-256, HKDF, authenticated delivery, peer pinning and fallback OK");

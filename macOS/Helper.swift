@@ -15,23 +15,8 @@ final class Helper: NSObject, NSXPCListenerDelegate, Switching {
         lock.lock()
         defer { lock.unlock() }
         do {
-            if action == "btClear" {
-                if try Firmware.value("BootSwitchBT") != nil {
-                    _ = try Firmware.run(["-d","BootSwitchBT"])
-                    guard try Firmware.value("BootSwitchBT") == nil else { throw Problem("未能清除蓝牙同步包。") }
-                }
-                reply("ok")
-            } else if action.hasPrefix("bt:") {
-                let name = "BootSwitchBT"
-                let encoded = String(action.dropFirst(3))
-                guard encoded.count <= 1368, let packet = Data(base64Encoded:encoded),
-                      (65...1024).contains(packet.count) else { throw Problem("同步包格式异常。") }
-                if try Firmware.value(name) != packet {
-                    _ = try Firmware.run([name+"="+packet.map { String(format:"%%%02x",$0) }.joined()])
-                    guard try Firmware.value(name) == packet else { throw Problem("蓝牙同步包写入后校验失败。") }
-                }
-                reply("ok")
-            } else { reply(try session.handle(action)) }
+            if action.hasPrefix("bt") { reply(try Transport.handle(action)) }
+            else { reply(try session.handle(action)) }
         }
         catch { reply("!"+error.localizedDescription) }
     }

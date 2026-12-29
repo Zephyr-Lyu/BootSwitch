@@ -15,7 +15,7 @@ swiftc "$d/Core.swift" macOS/Bluetooth.swift "$d/App.swift" -o "$d/tray"
 codesign --force --options runtime -s - "$d/tray"
 hash=$(codesign -dv -vvv "$d/tray" 2>&1 | sed -n 's/^CDHash=//p')
 echo "let clientRequirement = \"cdhash H\\\"$hash\\\"\"" > "$d/Requirement.swift"
-swiftc "$d/Core.swift" "$d/Helper.swift" "$d/Requirement.swift" -o "$d/helper"
+swiftc "$d/Core.swift" macOS/Transport.swift "$d/Helper.swift" "$d/Requirement.swift" -o "$d/helper"
 codesign --force --options runtime -s - "$d/helper"
 cat > "$d/test.plist" <<PLIST
 <plist version="1.0"><dict>
